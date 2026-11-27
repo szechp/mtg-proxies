@@ -790,6 +790,43 @@ function eighthToneFrame(src) {
 }
 let retroHdVariant = null;  // 'tf' / 'mdfc': a --retro-hd double-faced face (retro_hd.py frames/<variant>/)
 
+// Textless old-bordered tokens (no rules text: 1/1 Elemental, Treasure-less vanilla creatures).
+// CC ships no textless Original Tokens frame, so one is cut from the regular one: the inner
+// rules box (rows TOKEN_OLD_BOX of token/old/<c>.png, 2100px tall) is removed and the art window
+// grows by its height. Window bevel, grey band and the type-line strip of the panel move down
+// as one block; the window's new rows are its own rows above mirrored (side bevels and stone
+// continue without a hard seam). The panel keeps the type line, Illus. and P/T.
+let tokenTextless = false;  // the card being built is a textless token
+const TOKEN_OLD_SRC = /^\/img\/frames\/token\/old\/[a-z]+\.png$/;
+const TOKEN_OLD_WINDOW_END = 1302;           // first row of the art window's bottom bevel
+const TOKEN_OLD_BOX = [1472, 1809];          // inner rules box incl. its bevel lines
+const TOKEN_TEXTLESS_SHIFT = (TOKEN_OLD_BOX[1] - TOKEN_OLD_BOX[0]) / 2100;  // 337px = 0.1605
+const _textlessFrames = new Map();
+function textlessTokenFrame(src) {
+    if (!tokenTextless || !TOKEN_OLD_SRC.test(src)) return null;
+    if (_textlessFrames.has(src)) return _textlessFrames.get(src);
+    let out = null;
+    try {
+        const img = new (canvasPkg.Image)();
+        img.src = fs.readFileSync(path.join(CC_ROOT, src.slice(1)));
+        const W = img.width, Hh = img.height;
+        const [boxTop, boxEnd] = TOKEN_OLD_BOX, d = boxEnd - boxTop, w = TOKEN_OLD_WINDOW_END;
+        const canvas = createCanvas(W, Hh), ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, W, w, 0, 0, W, w);                                   // top, unchanged
+        ctx.drawImage(img, 0, boxEnd, W, Hh - boxEnd, 0, boxEnd, W, Hh - boxEnd);     // bottom, unchanged
+        ctx.drawImage(img, 0, w, W, boxTop - w, 0, w + d, W, boxTop - w);             // bevel..type strip, moved
+        ctx.save();                                                                   // window rows, mirrored
+        ctx.translate(0, 2 * w);
+        ctx.scale(1, -1);
+        ctx.drawImage(img, 0, w - d, W, d, 0, w - d, W, d);
+        ctx.restore();
+        out = path.join(require('os').tmpdir(), 'mtgp-textless-' + src.slice(1).replace(/\//g, '_'));
+        fs.writeFileSync(out, canvas.toBuffer('image/png'));
+    } catch (e) { console.warn('[token-textless]', src, e.message); }
+    _textlessFrames.set(src, out);
+    return out;
+}
+
 // --retro-hd text layout, taken from the template's own text layers rather than packSeventh's
 // regions, so the text sits where Gavin's frames expect it. Values are the PSD's layer metrics
 // (font size x transform scale, baseline anchor) in card pixels (the template crop is 1:1 with
@@ -899,6 +936,8 @@ function resolveSrc(src) {
     if (hd) return hd;
     const toned = eighthToneFrame(src);
     if (toned) return toned;
+    const textless = textlessTokenFrame(src);
+    if (textless) return textless;
     if (squareCorners) {
         const square = squareCornerFrame(src);
         if (square) return square;
@@ -2391,6 +2430,13 @@ function dfcIconName(scry, faceIdx) {
 
 // Map a Scryfall face to the loaded pack's '<Color> Frame' name. Shared by the
 // flip path (top/bottom halves) and the dfc_split path (whole-card frames).
+// Rules text that is nothing but keywords ("Flying", "Flying, vigilance"), per Scryfall's keyword list.
+function isKeywordOnly(text, keywords) {
+    if (!text || text.includes('\n') || !Array.isArray(keywords) || !keywords.length) return false;
+    const known = new Set(keywords.map(k => k.toLowerCase()));
+    return text.replace(/\.$/, '').split(/,\s*/).every(part => known.has(part.trim().toLowerCase()));
+}
+
 function getFrameNameForFace(f) {
     if (!f) return 'Colorless Frame';
     const colors = (Array.isArray(f.colors) && f.colors.length) ? f.colors : [];
@@ -2697,7 +2743,9 @@ async function renderFace({ packFile, processed, faceIdx, scry, outName, frame, 
     // silently. Ordinary transform / MDFC cards already use the HD frames (retro_hd tf-* / mdfc-*);
     // planeswalker faces need the ability layout fitted onto them. Once they do, plain --retro
     // (pale-white text outline, assets/retro-crown, retro_crown.build_assets) can be removed.
-    const hd = retroHd && frame === 'retro' && !dfcFace;
+    // Tokens are forced to frame 'retro' only to get packTokenOld; that pack owns its own art
+    // window and text regions, so retro-hd's Seventh geometry must never land on it.
+    const hd = retroHd && frame === 'retro' && !dfcFace && scry.layout !== 'token';
     if (hd && !fs.existsSync(path.join(RETRO_HD_ROOT, 'frames', 'w.png'))) {
         throw new Error(`--retro-hd frames not built in ${RETRO_HD_ROOT} -- run `
             + '`uv sync --extra retro-hd && uv run python -m mtg_proxies.cardconjurer.retro_hd`');
@@ -3452,8 +3500,34 @@ async function buildAndSaveFace({ packFile, processed, faceIdx, scry, outName, f
             type_line: pristineFace.type_line || face.type_line || scry.type_line || '',
         };
         const tokenFrame = getFrameNameForFace(tokenFace);
+        const tokenRules = (pristineFace.oracle_text ?? face.oracle_text ?? scry.oracle_text ?? '').trim();
+        tokenTextless = !tokenRules;
         if (!await addFrameByName([tokenFrame])) {
             throw new Error(`token pack has no native frame variant '${tokenFrame}'`);
+        }
+        // The black frame's textbox is a burnt parchment, smaller than the other colours'
+        // bevelled box and with ragged dark edges: packTokenOld's shared rules region
+        // (x 0.18-0.82, y 0.7124-0.8524) runs text into the burn. Fit it to the clear
+        // parchment (measured on token/old/b.png: x 0.204-0.814, y 0.719-0.841).
+        if (tokenFrame === 'Black Frame' && global.card.text?.rules) {
+            Object.assign(global.card.text.rules, { x: 0.21, y: 0.721, width: 0.6, height: 0.117 });
+        }
+        if (tokenTextless) {
+            // textlessTokenFrame: everything between the art window and the panel's bottom
+            // part moved down by the removed rules box.
+            const dy = TOKEN_TEXTLESS_SHIFT;
+            global.card.artBounds = { ...global.card.artBounds, height: global.card.artBounds.height + dy };
+            global.autoFitArt?.();
+            if (global.card.text?.type) global.card.text.type.y += dy;
+            if (global.card.setSymbolBounds) {
+                global.card.setSymbolBounds = { ...global.card.setSymbolBounds, y: global.card.setSymbolBounds.y + dy };
+                global.resetSetSymbol?.();
+            }
+            if (global.card.text?.rules) global.card.text.rules.text = '';
+        } else if (global.card.text?.rules && isKeywordOnly(tokenRules, scry.keywords)) {
+            // "Flying", "Flying, vigilance": one keyword line sits in the middle of the box
+            // (CC already centres vertically).
+            global.card.text.rules.align = 'center';
         }
     } else if (faceColors && scry.layout !== 'flip') {
         await global.autoFrameUnified(frameTypeLiteral,
@@ -4011,8 +4085,12 @@ async function buildAndSaveFace({ packFile, processed, faceIdx, scry, outName, f
         if (frame === 'retro' && scry.layout !== 'token') setRetroHybridPipScale(1.2);
     }
     if (scry.layout === 'token') {
-        // The token pack's loadFrameVersion handler owns this exact layout.
-        // Leave its native artist/copyright fields unchanged.
+        // The token pack's own positions and fonts, with the retro bottom lines: "Illus. <artist>"
+        // and "<number> • <set>" in place of the copyright; no NOT FOR SALE / CardConjurer.com.
+        const info = global.card.bottomInfo || {};
+        if (info.top) info.top.text = 'Illus. {elemidinfo-artist}';
+        if (info.wizards) Object.assign(info.wizards, { text: '{elemidinfo-number} \u2022 {elemidinfo-set}', size: 0.02, height: 0.02 });
+        delete info.bottom;
     } else if (frame === 'modern' || frame === 'station' || frame === 'borderless' || scry.layout === 'flip' ||
         (frame === 'retro' && dfcFace)) {
         // Station falls back to modern's bottom info deliberately — real Station
