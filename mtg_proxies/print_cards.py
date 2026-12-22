@@ -23,13 +23,15 @@ CARD_SIZE_MM = np.array([63.0, 88.0])
 # rect lands exactly on the slot and the bleed spills into the inter-card gap.
 _CC_MARGIN_SCALE = np.array([1 + 2 * 0.044, 1 + 2 / 35])
 
-# Every card is resampled (Lanczos) up to this resolution at its printed size before it is
-# embedded in the PDF. Sources range from ~300 dpi (Scryfall scans) through ~550-1200 dpi
-# (MPCFill renders) to ~770 dpi (cardconjurer), and left alone a PDF viewer or printer driver
-# enlarges them with whatever cheap filter it has, which softens small text. Doing it here with
-# a proper filter keeps it crisp, at the cost of much larger PDFs (~12 MP per card). Images
-# already at or above the target are embedded untouched.
-PDF_TARGET_DPI = 1200
+# Every card is resampled (Lanczos) to this resolution at its printed size before it is embedded
+# in the PDF. Sources range from ~300 dpi (Scryfall scans) through ~605-810 dpi (Card Conjurer)
+# to 1200 dpi (MPCFill renders). Left alone, PDF viewers and printer RIPs (e.g. Ghostscript in
+# CUPS) enlarge low-res cards with cheap filters that soften small text, AND nearest-neighbor
+# decimate high-dpi (1200 dpi) cards down to the printer's native grid, aliasing diagonal lines
+# (like legend crowns) and uneven thin text strokes. Resampling both up and down here with
+# Pillow's Lanczos to 720 dpi (Epson's native high-res grid, and an exact 2:1 multiple of 360)
+# keeps text and diagonals crisp. Images already at the exact target width are embedded untouched.
+PDF_TARGET_DPI = 720
 
 # Matches the per-card MPCFill warped output: ``<id>__<hash>_warped<NN>.png`` where NN is the
 # achieved card-content fill percentage. Legacy ``_warped.png`` (no NN) means "assume 0.92" —
@@ -98,10 +100,13 @@ def _border_cropped_image(image: Image.Image | str | Path, border_crop: int) -> 
 def _resample_to_dpi(
     image: Image.Image | str | Path, placed_mm: np.ndarray, dpi: int
 ) -> Image.Image | str | Path:
-    """Return ``image`` upsampled so it reaches ``dpi`` at its placed size, or unchanged if it already does.
+    """Return ``image`` resampled to ``dpi`` at its placed size, or unchanged if it already matches.
 
-    Width drives the factor and the aspect ratio is kept, so the result is never stretched
-    (the caller's ``pdf.image`` box does the final fit, exactly as before).
+    Resamples in both directions with Pillow's Lanczos filter: upsamples lower-resolution
+    sources (Scryfall scans, 600 dpi renders) and anti-alias downsamples higher-resolution ones
+    (1200 dpi MPCFill renders, 810 dpi Card Conjurer HD). Width drives the factor and the aspect
+    ratio is kept, so the result is never stretched (the caller's ``pdf.image`` box does the
+    final fit, exactly as before).
 
     Args:
         image: A path, or an already-open PIL image (cropped/stripped by the caller).
@@ -109,13 +114,13 @@ def _resample_to_dpi(
         dpi: Target resolution.
 
     Returns:
-        A new PIL image when upsampling was needed, otherwise ``image`` itself — so a path
+        A new PIL image when resampling was needed, otherwise ``image`` itself — so a path
         stays a path and fpdf keeps embedding it as-is.
     """
     target_w = round(float(placed_mm[0]) / 25.4 * dpi)
     source = Image.open(image) if not isinstance(image, Image.Image) else image
     try:
-        if source.width >= target_w:
+        if source.width == target_w:
             return image
         # Palette / 1-bit images can't be Lanczos-resampled; RGBA keeps any transparency.
         img = source if source.mode in ("RGB", "RGBA", "L", "LA") else source.convert("RGBA")
@@ -195,8 +200,8 @@ def print_cards_fpdf(
             (``_strip_cc_margin``) so the card places pixel-identically to a no-bleed scan, with no
             aspect stretch. Plain scans (not listed) are never scaled or stripped. These renders
             must be passed raw (untrimmed) so the strip math is correct.
-        target_dpi: Upsample every card below this resolution (at its placed size) before
-            embedding it; see ``PDF_TARGET_DPI``. ``None`` embeds sources as-is.
+        target_dpi: Resample every card (up or down, via Lanczos) to this resolution at its placed
+            size before embedding it; see ``PDF_TARGET_DPI``. ``None`` embeds sources as-is.
     """
     from fpdf import FPDF
 

@@ -14,7 +14,7 @@ The cards are what ``print --frame`` would print: Card Conjurer renders, by defa
 card's own printed frame (``auto``) so the strip matches the real card, with ``#cardconjurer``
 modelines honoured. The paper has to be judged on those, not on Scryfall scans, whose colours
 are the scanner's. ``--frame scan`` takes the scans instead. Either way the strips take the same
-path as ``print``: prepared at source resolution, then upsampled to ``PDF_TARGET_DPI``.
+path as ``print``: prepared at source resolution, then resampled to ``PDF_TARGET_DPI``.
 """
 
 from __future__ import annotations
@@ -165,8 +165,8 @@ def write_calibration_sheet(
         variants: The paper settings, one column each, lettered A, B, C ... in this order.
         filepath: The PDF to write.
         papersize_mm: Paper size in mm.
-        target_dpi: Upsample strips below this resolution, as ``print`` does; ``None`` embeds
-            them at scan resolution.
+        target_dpi: Resample strips to this resolution, as ``print`` does; ``None`` embeds
+            them at source resolution.
         rows: Rows per page; default as many as :func:`sheet_layout` picks.
         bleed_images: The paths among ``images`` that are Card Conjurer renders (they carry a
             bleed margin that scans do not have).

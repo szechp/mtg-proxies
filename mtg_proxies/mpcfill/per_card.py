@@ -20,8 +20,9 @@ from mtg_proxies.mpcfill.errors import ThumbnailFetchError
 
 # Width requested from Drive. Drive serves min(this, the upload's own width), so this is a cap,
 # not a resize: 3264 px is MPC's 2.72" sheet at 1200 dpi, the highest resolution MPC prints.
-# Real uploads range ~1632 (600 dpi) to 3264 (1200 dpi); every bit of that is genuine detail that
-# the old 1500 px request threw away. ``print_cards.PDF_TARGET_DPI`` upsamples the rest of the way.
+# Real uploads range ~1632 (600 dpi) to 3264 (1200 dpi); fetching the unmodified upload lets
+# ``print_cards.PDF_TARGET_DPI`` do a single clean Lanczos resample locally instead of letting
+# Google Drive's thumbnailer downsample it first.
 DEFAULT_OUTPUT_SIZE = 3264
 # MPCFill renders are MPC's 2.72x3.7" print sheet (3264x4440 @ 1200 dpi) with the real 63x88 mm card
 # inside -> card content is 0.912 x 0.937 of the render. CardConjurer's template margin is tighter
