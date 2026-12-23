@@ -1,8 +1,9 @@
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import ClassVar, Self
 from unittest.mock import MagicMock
 
 import pytest
@@ -1227,6 +1228,96 @@ def test_resolve_bulk_file_reraises_when_listing_fails_and_nothing_cached(
 
     with pytest.raises(requests.exceptions.HTTPError):
         sf._resolve_bulk_file("all_cards")
+
+
+def test_interrupted_download_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connection lost mid-file leaves nothing behind, so the next run downloads the file again."""
+    import requests
+
+    from mtg_proxies.scryfall import scryfall as sf
+
+    class Response:
+        headers: ClassVar[dict[str, str]] = {"Content-Length": "8"}
+
+        def __init__(self, *, lost: bool) -> None:
+            self.lost = lost
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None: ...
+
+        def raise_for_status(self) -> None: ...
+
+        def iter_content(self, chunk_size: int) -> Iterator[bytes]:
+            yield b"half"
+            if self.lost:
+                raise requests.exceptions.ChunkedEncodingError("connection broken")
+            yield b"full"
+
+    responses = [Response(lost=True), Response(lost=False)]
+    monkeypatch.setattr(sf, "_cache_folder", tmp_path)
+    monkeypatch.setattr(sf.requests, "get", lambda *args, **kwargs: responses.pop(0))
+
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        sf.get_file("card.png", "https://cards.scryfall.io/card.png", silent=True)
+    assert list(tmp_path.iterdir()) == []
+
+    path = Path(sf.get_file("card.png", "https://cards.scryfall.io/card.png", silent=True))
+    assert path.read_bytes() == b"halffull"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_new_bulk_file_replaces_the_older_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Older snapshots of the same bulk file go; other bulk files and images stay."""
+    from mtg_proxies.scryfall import scryfall as sf
+
+    current = "all-cards-20260809092558.jsonl.gz"
+    keep = {
+        current,
+        "all-cards-20260809092558.pickle",
+        f"localized-prints-{current}-de.json",
+        "all-cards-20260810000000.jsonl.gz",  # newer than the one in use: not ours to judge
+        "default-cards-20260101000000.pickle",
+        "bulk-data-listing.json",
+        "png_front_0f2eb849.png",
+    }
+    superseded = {
+        "all-cards-20260101000000.jsonl.gz",
+        "all-cards-20260101000000.pickle",
+        "localized-prints-all-cards-20260101000000.jsonl.gz-de.json",
+    }
+    for name in keep | superseded:
+        (tmp_path / name).write_bytes(b"x")
+    monkeypatch.setattr(sf, "_cache_folder", tmp_path)
+    listing = [{"type": "all_cards", "jsonl_download_uri": f"https://data.scryfall.io/all-cards/{current}"}]
+    monkeypatch.setattr(sf, "_bulk_data_listing", lambda: listing)
+
+    assert sf._resolve_bulk_file("all_cards") == tmp_path / current
+    assert {path.name for path in tmp_path.iterdir()} == keep
+
+
+def test_get_cards_filters_and_follows_a_reloaded_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mtg_proxies.scryfall import scryfall as sf
+
+    first = {"id": "A1", "name": "Aether Vial", "set": "dst"}
+    second = {"id": "b2", "name": "Aether Vial", "set": "mma"}
+    nameless = {"id": "c3"}
+    database = [first, second, nameless]
+    monkeypatch.setattr(sf, "_lookup_indexes", {})
+    monkeypatch.setattr(sf, "_get_database", lambda name="default_cards": database)
+
+    assert sf.get_cards(name="\u00c6ther vial") == [first, second]
+    assert sf.get_cards(name="Aether Vial", set="MMA", collector_number=None) == [second]
+    assert sf.get_cards(id="a1") == [first]
+    assert sf.get_cards(name="Missing") == []
+    assert sf.get_cards() == database
+
+    sf.get_cards(name="Aether Vial").clear()  # a caller changing its result must not change the index
+    assert sf.get_cards(name="Aether Vial") == [first, second]
+
+    database = [second]
+    assert sf.get_cards(name="Aether Vial") == [second]
 
 
 def test_get_database_skips_corrupt_pickle_and_tries_next(tmp_path, monkeypatch):

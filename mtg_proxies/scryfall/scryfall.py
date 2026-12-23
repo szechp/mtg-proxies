@@ -131,24 +131,35 @@ def get_file(file_name: str, url: str, *, silent: bool = False) -> str:
 
 
 def download(url: str, dst: Path | str, *, chunk_size: int = 1024 * 4, silent: bool = False) -> None:
-    """Download a file with a tqdm progress bar."""
-    with requests.get(url, stream=True, headers=_SCRYFALL_HEADERS) as req:
-        req.raise_for_status()
-        file_size = int(req.headers["Content-Length"]) if "Content-Length" in req.headers else None
-        with (
-            open(dst, "xb") as f,
-            tqdm(
-                total=file_size,
-                unit="B",
-                unit_scale=True,
-                desc=url.split("/")[-1],
-                disable=silent,
-            ) as pbar,
-        ):
-            for chunk in req.iter_content(chunk_size=chunk_size):
-                if chunk:
-                    f.write(chunk)
-                    pbar.update(chunk_size)
+    """Download a file with a tqdm progress bar.
+
+    Written to a temp file and renamed into place once complete: every file already at ``dst``
+    counts as a cache hit forever, so an interrupted download must never be left there.
+    """
+    dst = Path(dst)
+    tmp = dst.with_name(f"{dst.name}.tmp.{os.getpid()}")
+    try:
+        with requests.get(url, stream=True, headers=_SCRYFALL_HEADERS, timeout=30) as req:
+            req.raise_for_status()
+            file_size = int(req.headers["Content-Length"]) if "Content-Length" in req.headers else None
+            with (
+                tmp.open("wb") as f,
+                tqdm(
+                    total=file_size,
+                    unit="B",
+                    unit_scale=True,
+                    desc=url.split("/")[-1],
+                    disable=silent,
+                ) as pbar,
+            ):
+                for chunk in req.iter_content(chunk_size=chunk_size):
+                    if chunk:
+                        f.write(chunk)
+                        pbar.update(len(chunk))
+        tmp.replace(dst)
+    except BaseException:  # also on Ctrl-C
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _get_json_with_retry(url: str, *, max_retries: int = 4) -> dict:
@@ -337,6 +348,26 @@ def _newest_cached_bulk_file(database_name: str) -> Path | None:
     return max(candidates, key=lambda p: p.stat().st_mtime)
 
 
+def _prune_superseded_bulk_files(database_name: str, current: Path) -> None:
+    """Delete the older snapshots of a bulk file once ``current`` is on disk.
+
+    Scryfall publishes a new dated file every day and each one (plus its pickle, ~650 MB for
+    ``default_cards``) is a cache of its own, so without this the folder grows without limit.
+    Only files older than ``current`` go: the raw file, its pickle, and the localized-print
+    lookups made from it.
+    """
+    slug = database_name.replace("_", "-")
+    dated = re.compile(rf"^(?:localized-prints-)?{re.escape(slug)}-(\d{{8,}})\.")
+    current_match = dated.match(current.name)
+    if current_match is None:
+        return
+    for path in _cache_folder.iterdir():
+        match = dated.match(path.name)
+        if match and match.group(1) < current_match.group(1):
+            with contextlib.suppress(OSError):  # best effort, e.g. still open in another run on Windows
+                path.unlink()
+
+
 def _resolve_bulk_file(database_name: str) -> Path:
     """Download (if needed) and return the local path of a Scryfall bulk-data file.
 
@@ -374,7 +405,9 @@ def _resolve_bulk_file(database_name: str) -> Path:
     if not download_uri:
         raise ValueError(f"Scryfall bulk-data entry for {database_name!r} has no download URI: {bulk_data[0]!r}")
 
-    return Path(get_file(download_uri.split("/")[-1], download_uri))
+    bulk_file = Path(get_file(download_uri.split("/")[-1], download_uri))
+    _prune_superseded_bulk_files(database_name, bulk_file)
+    return bulk_file
 
 
 def _bulk_pickle_path(bulk_file: Path) -> Path:
@@ -464,6 +497,26 @@ def get_card(card_name: str, set_id: str | None = None, collector_number: str | 
     return cards[0] if len(cards) > 0 else None
 
 
+# Keys looked up once or more per decklist line; a scan over the ~120k prints takes ~0.1 s each time.
+_INDEXED_KEYS = ("name", "id", "oracle_id")
+# (database, key) -> (the card list the index was built from, {lowercase value: cards}).
+_lookup_indexes: dict[tuple[str, str], tuple[list[dict], dict[str, list[dict]]]] = {}
+
+
+def _cards_by_key(database: str, key: str) -> dict[str, list[dict]]:
+    """Return ``{lowercase value of key: cards}`` for a database, rebuilt when its card list is reloaded."""
+    cards = _get_database(database)
+    source, index = _lookup_indexes.get((database, key), (None, {}))
+    if source is not cards:
+        index = defaultdict(list)
+        for card in cards:
+            if key in card:
+                index[card[key].lower()].append(card)
+        index = dict(index)
+        _lookup_indexes[database, key] = (cards, index)
+    return index
+
+
 def get_cards(database: str = "default_cards", **kwargs: str | None) -> list[dict]:
     """Get all cards matching certain attributes.
 
@@ -477,14 +530,19 @@ def get_cards(database: str = "default_cards", **kwargs: str | None) -> list[dic
     Returns:
         List of all matching cards
     """
-    cards = _get_database(database)
+    wanted = {
+        key: canonic_card_name(value) if key == "name" else value.lower()
+        for key, value in kwargs.items()
+        if value is not None
+    }
+    indexed = next((key for key in _INDEXED_KEYS if key in wanted), None)
+    if indexed is None:
+        cards = _get_database(database)
+    else:
+        cards = list(_cards_by_key(database, indexed).get(wanted.pop(indexed), ()))
 
-    for key, value in kwargs.items():
-        if value is not None:
-            value = value.lower()
-            if key == "name":  # Normalize card name
-                value = canonic_card_name(value)
-            cards = [card for card in cards if key in card and card[key].lower() == value]
+    for key, value in wanted.items():
+        cards = [card for card in cards if key in card and card[key].lower() == value]
 
     return cards
 
