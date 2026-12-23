@@ -1,5 +1,12 @@
 ## Unreleased
 
+### Fixed
+
+- A crash of the Card Conjurer renderer fails the run and names the cards it lost; `print` used to put their plain scans on the sheet and report success.
+- An interrupted Scryfall download is no longer kept as a finished cache file.
+- Older snapshots of Scryfall's bulk data are deleted when a newer one is downloaded (about 700 MB each), and `print` removes its temporary renders.
+- Looking up cards by name no longer scans every print: a 100-card list without pinned prints parses in well under a second once the database is loaded (was 8 s).
+
 ### Changed
 
 - `print --frame STYLE` renders the decklist with Card Conjurer and prints it in one command; `#cardconjurer` modelines in `print` now go through the same engine as the `cardconjurer` subcommand (MTGPics art, art check, split DFCs, `--language`, `--skip`, `--font-size`).
