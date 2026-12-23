@@ -270,4 +270,4 @@ def test_frames_built_by_older_code_count_as_missing(tmp_path: Path) -> None:
     # (notch bevels) and every white frame (lighter tint).
     assert outdated == {task for task in retro_hd.all_tasks() if retro_hd._task_version(task) > 1}
     assert {"tf-u", "mdfc-r", "w", "saga-w", "adventure-w"} <= outdated
-    assert not outdated & {"u", "saga-u", "class-r", "saga-extras"}
+    assert not outdated & {"u", "saga-u", "class-u", "saga-extras"}

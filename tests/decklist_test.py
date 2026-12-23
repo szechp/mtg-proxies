@@ -61,22 +61,10 @@ def test_parsing(data_dir: Path) -> None:
                 "WARNING: Unable to find scan of 'Forbidden Friendship (IKO) 120'. Using 'Forbidden Friendship (IKO) 119' instead."  # noqa: E501
             ],
         ),
-        (  # Incomplete name (but unique)
-            "1 Counterspel (EMA) 43",
-            "1 Counterspell (EMA) 43",
-            ["WARNING: Misspelled card name 'Counterspel'. Assuming you mean 'Counterspell'."],
-        ),
         (  # Incomplete name (ambiguous, few options)
             "1 Counterb",
             None,
             ["ERROR: Unable to find card 'Counterb'. Did you mean 'Counterbalance' or 'Counterbore'?"],
-        ),
-        (  # Incomplete name (ambiguous, many options)
-            "1 Counter",
-            None,
-            [
-                "ERROR: Unable to find card 'Counter'. Did you mean 'Cackling Counterpart', 'Counterspell', 'Counters', 'Countermand', 'Feral Encounter', 'Counterflux', ...?"  # noqa: E501
-            ],
         ),
         (  # Non-black border with alternative
             "1 Counterspell (5ED) 77",
@@ -300,6 +288,41 @@ def test_arena_printed_name_resolves_to_oracle_name(monkeypatch: pytest.MonkeyPa
 
     assert validated_name == "The Soul Stone"
     assert len(warnings) == 0
+
+
+@pytest.mark.parametrize(
+    ("typed", "resolved", "warning"),
+    [
+        (  # Incomplete name, but unique
+            "Counterspel",
+            "Counterspell",
+            "WARNING: Misspelled card name 'Counterspel'. Assuming you mean 'Counterspell'.",
+        ),
+        (  # Ambiguous: the first six options are listed
+            "Counter",
+            None,
+            "ERROR: Unable to find card 'Counter'. Did you mean 'Counterspell', 'Counters', 'Countermand',"
+            " 'Counterflux', 'Counterbore', 'Counterlash', ...?",
+        ),
+    ],
+)
+def test_partial_card_names(
+    typed: str, resolved: str | None, warning: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Partial names, against a fixed list of cards: every new set changes what a partial name matches."""
+    import mtg_proxies.decklists.sanitizing as sanitizing
+
+    names = ["Counterspell", "Counters", "Countermand", "Counterflux", "Counterbore", "Counterlash", "Counterbalance"]
+    fake_cards = [{"name": name, "layout": "normal", "lang": "en"} for name in names]
+    monkeypatch.setattr(sanitizing.scryfall, "get_cards", lambda **kwargs: fake_cards)
+    sanitizing.card_names.cache_clear()
+    try:
+        name, warnings = sanitizing.validate_card_name(typed)
+    finally:
+        sanitizing.card_names.cache_clear()
+
+    assert name == resolved
+    assert [str(w) for w in warnings] == [warning]
 
 
 def test_printed_name_does_not_override_real_oracle_name(monkeypatch: pytest.MonkeyPatch) -> None:
