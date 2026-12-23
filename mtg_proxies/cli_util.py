@@ -1,6 +1,9 @@
 """Helpers shared by the subcommands: user-facing errors and decklist loading."""
 
+import atexit
+import shutil
 import sys
+import tempfile
 from collections.abc import Container
 from pathlib import Path
 from typing import Literal, NoReturn
@@ -24,6 +27,13 @@ def die(msg: str, code: int = 1) -> NoReturn:
 def warn(msg: str) -> None:
     """Print a non-fatal warning to stderr."""
     print(msg, file=sys.stderr)
+
+
+def run_temp_dir(prefix: str) -> Path:
+    """Create a temp folder that lasts until the program exits, then is deleted."""
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    atexit.register(shutil.rmtree, path, ignore_errors=True)
+    return path
 
 
 def parse_decklist_spec(

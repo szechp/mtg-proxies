@@ -462,7 +462,9 @@ def render_deck(
         set_code = spec[2] if len(spec) > 2 else None
         cn = spec[3] if len(spec) > 3 else None
         slot_str = f"{i + 1:04d}"
-        r = responses_by_slot.get(slot_str, {"status": "skip", "reason": "no response"})
+        # No response at all means the harness died before this card. That is an error, not a skip:
+        # as a skip, ``print`` would quietly put the plain scan on the sheet instead of the render.
+        r = responses_by_slot.get(slot_str, {"status": "error", "reason": "the renderer crashed before this card"})
         if r["status"] == "ok":
             # A cache hit's `out` already points at the prefixed file in outdir, so
             # re-applying the prefix here would produce legendary_legendary_<name>.png on

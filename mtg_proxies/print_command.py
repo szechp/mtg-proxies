@@ -5,7 +5,6 @@ import dataclasses
 import logging
 import re
 import sys
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -19,7 +18,7 @@ from mtg_proxies.cardconjurer.engine import (
     oracle_ids_by_language,
     render_cardconjurer,
 )
-from mtg_proxies.cli_util import die, parse_decklist_spec, warn
+from mtg_proxies.cli_util import die, parse_decklist_spec, run_temp_dir, warn
 from mtg_proxies.decklists.decklist import Card, Decklist
 from mtg_proxies.frame_scale import BLEED_CANVAS_MM, OVERLAP_MM
 from mtg_proxies.mpcfill.cache import default_cache_root
@@ -352,7 +351,7 @@ def _apply_cardconjurer_renders(
     result = render_cardconjurer(
         slots.decklist,
         deck_options_for_frame(frame or "auto", art_folder, scale_all=scale_all),
-        Path(tempfile.mkdtemp(prefix="mtg-proxies-cc-")),
+        run_temp_dir("mtg-proxies-cc-"),
         only={card_idx + 1 for card_idx in wanted},
     )
     for slot_int, pngs in result.pngs.items():

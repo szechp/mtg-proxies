@@ -322,6 +322,20 @@ def test_render_deck_writes_pngs_fallback_and_report(tmp_path: Path) -> None:
     assert summary["skipped"] == 1
 
 
+def test_cards_lost_to_a_harness_crash_are_errors(tmp_path: Path) -> None:
+    """A card the harness never answered for must fail the run, not fall back to its scan."""
+    from mtg_proxies.cardconjurer.runner import render_deck
+
+    summary = render_deck(
+        [(1, "Lightning Bolt"), (1, "Sol Ring")],
+        tmp_path / "out",
+        run_harness=lambda jobs: [{"slot": "0001", "status": "skip", "reason": "saga"}],
+    )
+    assert summary["skipped"] == 1
+    assert [name for name, _ in summary["errors"]] == ["Sol Ring"]
+    assert (tmp_path / "out" / "fallback.txt").read_text() == "1 Lightning Bolt\n"
+
+
 def test_render_deck_creates_outdir(tmp_path: Path) -> None:
     """OUTDIR is created if it doesn't exist (mirrors mpcfill behavior)."""
     from mtg_proxies.cardconjurer.runner import render_deck

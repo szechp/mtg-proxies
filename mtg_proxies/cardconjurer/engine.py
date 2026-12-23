@@ -1,17 +1,17 @@
 """Card Conjurer rendering for a whole decklist: the engine behind ``cardconjurer`` and ``print``."""
 
 import argparse
+import contextlib
 import dataclasses
 import functools
 import json
 import re
 import sys
-import tempfile
 from collections.abc import Callable, Container
 from pathlib import Path
 
 import mtg_proxies.scryfall as scryfall
-from mtg_proxies.cli_util import die, parse_decklist_spec, warn
+from mtg_proxies.cli_util import die, parse_decklist_spec, run_temp_dir, warn
 from mtg_proxies.decklists.decklist import Card, Decklist
 from mtg_proxies.frame_scale import BLEED_CANVAS_MM, OVERLAP_MM
 
@@ -1105,8 +1105,11 @@ def _run_cc_harness(
                 # routes it into fallback.txt) without bothering the harness.
                 response = {"slot": job["slot"], "status": "skip", "reason": extras["skip"]}
             else:
-                proc.stdin.write(json.dumps({**job, **extras}) + "\n")
-                proc.stdin.flush()
+                try:
+                    proc.stdin.write(json.dumps({**job, **extras}) + "\n")
+                    proc.stdin.flush()
+                except BrokenPipeError:  # died between cards; handled like dying mid-card below
+                    break
                 # Block until the harness emits this card's response. Skip any
                 # debug-noise lines (parse_response returns None for those).
                 response = None
@@ -1116,7 +1119,7 @@ def _run_cc_harness(
                         break
                     response = cc_runner.parse_response(line)
                 if response is None:
-                    # EOF — subprocess died. render_deck records the missing responses as skips.
+                    # EOF — subprocess died. render_deck records the missing responses as errors.
                     break
                 if response.get("status") == "ok":
                     ok_count += 1
@@ -1125,7 +1128,8 @@ def _run_cc_harness(
             bar.update(1)
             bar.set_postfix_str(f"ok={ok_count} skip={len(responses) - ok_count}", refresh=False)
 
-    proc.stdin.close()
+    with contextlib.suppress(BrokenPipeError):  # flushes what a dead harness never read
+        proc.stdin.close()
     # 60s grace period for the harness's cleanup phase. The render loop above
     # is bounded by user ctrl-C — but proc.wait() with no timeout would hang
     # forever if the harness deadlocks AFTER stdin closes (e.g. waiting on
@@ -1243,7 +1247,7 @@ def render_cardconjurer(
     # Jobs also carry the payload per slot (``card_data``): token names (e.g. Human, Soldier,
     # Treasure) are not unique Scryfall identities, and this name-keyed cache alone can
     # silently substitute a different token/card when several entries share a name.
-    harness_inputs_dir = Path(tempfile.mkdtemp(prefix="cc-inputs-"))
+    harness_inputs_dir = run_temp_dir("cc-inputs-")
     for slot_int, card in slot_to_card.items():
         (harness_inputs_dir / f"{cc_runner.slug(card['name'])}.json").write_text(json.dumps(payload_by_slot[slot_int]))
 
@@ -1337,7 +1341,8 @@ def render_cardconjurer(
         for name, reason in errors:
             print(f"  - {name}: {reason}", file=sys.stderr)
         print(
-            "Change their frame with a per-card modeline (e.g. `#cardconjurer --modern`) or render "
+            "If the renderer crashed (its message is above), run the command again. Otherwise change "
+            "their frame with a per-card modeline (e.g. `#cardconjurer --modern`) or render "
             "them another way; they are listed in report.csv as 'error'.",
             file=sys.stderr,
         )
